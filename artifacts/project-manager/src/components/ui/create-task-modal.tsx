@@ -36,6 +36,7 @@ const schema = z.object({
   projectId: z.coerce.number().min(1, "Project is required"),
   assigneeId: z.string().optional(),
   dueDate: z.string().optional(),
+  labelIds: z.array(z.number()).default([]),
 });
 
 type FormValues = z.infer<typeof schema>;
@@ -44,25 +45,28 @@ interface Props {
   open: boolean;
   onClose: () => void;
   defaultProjectId?: number;
+  defaultStatus?: string;
 }
 
-export function CreateTaskModal({ open, onClose, defaultProjectId }: Props) {
+export function CreateTaskModal({ open, onClose, defaultProjectId, defaultStatus }: Props) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
   const { data: projects } = useListProjects({ query: { queryKey: getListProjectsQueryKey() } });
   const { data: members } = useListMembers({ query: { queryKey: getListMembersQueryKey() } });
+  const { data: labels } = useListLabels({ query: { queryKey: getListLabelsQueryKey() } });
 
   const form = useForm<FormValues>({
     resolver: zodResolver(schema),
     defaultValues: {
       title: "",
       description: "",
-      status: "todo",
+      status: (defaultStatus as any) ?? "todo",
       priority: "medium",
       projectId: defaultProjectId ?? (projects?.[0]?.id ?? 0),
       assigneeId: undefined,
       dueDate: "",
+      labelIds: [],
     },
   });
 
@@ -90,13 +94,21 @@ export function CreateTaskModal({ open, onClose, defaultProjectId }: Props) {
         projectId: values.projectId,
         assigneeId: values.assigneeId && values.assigneeId !== "unassigned" ? Number(values.assigneeId) : undefined,
         dueDate: values.dueDate || undefined,
+        labelIds: values.labelIds.length ? values.labelIds : undefined,
       },
     });
   };
 
+  const watchedLabels = form.watch("labelIds");
+
+  const toggleLabel = (id: number) => {
+    const current = form.getValues("labelIds");
+    form.setValue("labelIds", current.includes(id) ? current.filter((l) => l !== id) : [...current, id]);
+  };
+
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="sm:max-w-md bg-card border-border" data-testid="modal-create-task">
+    <Dialog open={open} onOpenChange={(o) => { if (!o) { form.reset(); onClose(); } }}>
+      <DialogContent className="sm:max-w-lg bg-card border-border" data-testid="modal-create-task">
         <DialogHeader>
           <DialogTitle>New Task</DialogTitle>
         </DialogHeader>
@@ -109,7 +121,7 @@ export function CreateTaskModal({ open, onClose, defaultProjectId }: Props) {
                 <FormItem>
                   <FormLabel>Title</FormLabel>
                   <FormControl>
-                    <Input placeholder="Task title..." {...field} data-testid="input-task-title" />
+                    <Input placeholder="Task title..." {...field} autoFocus data-testid="input-task-title" />
                   </FormControl>
                   <FormMessage />
                 </FormItem>
@@ -120,9 +132,9 @@ export function CreateTaskModal({ open, onClose, defaultProjectId }: Props) {
               name="description"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>Description</FormLabel>
+                  <FormLabel>Description <span className="text-muted-foreground font-normal">(optional)</span></FormLabel>
                   <FormControl>
-                    <Textarea placeholder="Optional description..." className="resize-none" rows={3} {...field} data-testid="input-task-description" />
+                    <Textarea placeholder="Optional description..." className="resize-none" rows={2} {...field} />
                   </FormControl>
                 </FormItem>
               )}
@@ -136,13 +148,18 @@ export function CreateTaskModal({ open, onClose, defaultProjectId }: Props) {
                     <FormLabel>Project</FormLabel>
                     <Select onValueChange={(v) => field.onChange(Number(v))} value={field.value?.toString()}>
                       <FormControl>
-                        <SelectTrigger data-testid="select-task-project">
+                        <SelectTrigger>
                           <SelectValue placeholder="Select project" />
                         </SelectTrigger>
                       </FormControl>
                       <SelectContent>
                         {projects?.map((p) => (
-                          <SelectItem key={p.id} value={p.id.toString()}>{p.name}</SelectItem>
+                          <SelectItem key={p.id} value={p.id.toString()}>
+                            <div className="flex items-center gap-2">
+                              <div className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: p.color }} />
+                              {p.name}
+                            </div>
+                          </SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
@@ -158,7 +175,7 @@ export function CreateTaskModal({ open, onClose, defaultProjectId }: Props) {
                     <FormLabel>Assignee</FormLabel>
                     <Select onValueChange={field.onChange} value={field.value ?? "unassigned"}>
                       <FormControl>
-                        <SelectTrigger data-testid="select-task-assignee">
+                        <SelectTrigger>
                           <SelectValue placeholder="Unassigned" />
                         </SelectTrigger>
                       </FormControl>
@@ -173,7 +190,25 @@ export function CreateTaskModal({ open, onClose, defaultProjectId }: Props) {
                 )}
               />
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-3 gap-3">
+              <FormField
+                control={form.control}
+                name="status"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Status</FormLabel>
+                    <Select onValueChange={field.onChange} value={field.value}>
+                      <FormControl><SelectTrigger><SelectValue /></SelectTrigger></FormControl>
+                      <SelectContent>
+                        <SelectItem value="todo">Todo</SelectItem>
+                        <SelectItem value="in_progress">In Progress</SelectItem>
+                        <SelectItem value="in_review">In Review</SelectItem>
+                        <SelectItem value="done">Done</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </FormItem>
+                )}
+              />
               <FormField
                 control={form.control}
                 name="priority"
@@ -181,11 +216,7 @@ export function CreateTaskModal({ open, onClose, defaultProjectId }: Props) {
                   <FormItem>
                     <FormLabel>Priority</FormLabel>
                     <Select onValueChange={field.onChange} value={field.value}>
-                      <FormControl>
-                        <SelectTrigger data-testid="select-task-priority">
-                          <SelectValue />
-                        </SelectTrigger>
-                      </FormControl>
+                      <FormControl><SelectTrigger><SelectValue /></SelectTrigger></FormControl>
                       <SelectContent>
                         <SelectItem value="low">Low</SelectItem>
                         <SelectItem value="medium">Medium</SelectItem>
@@ -203,15 +234,38 @@ export function CreateTaskModal({ open, onClose, defaultProjectId }: Props) {
                   <FormItem>
                     <FormLabel>Due Date</FormLabel>
                     <FormControl>
-                      <Input type="date" {...field} data-testid="input-task-due-date" />
+                      <Input type="date" {...field} />
                     </FormControl>
                   </FormItem>
                 )}
               />
             </div>
+            {labels && labels.length > 0 && (
+              <div className="space-y-2">
+                <label className="text-sm font-medium">Labels</label>
+                <div className="flex flex-wrap gap-1.5">
+                  {labels.map((label) => {
+                    const active = watchedLabels.includes(label.id);
+                    return (
+                      <button
+                        key={label.id}
+                        type="button"
+                        onClick={() => toggleLabel(label.id)}
+                        className={`px-2.5 py-0.5 rounded-full text-xs font-medium border transition-all ${
+                          active ? "border-transparent" : "border-border opacity-50 hover:opacity-75"
+                        }`}
+                        style={active ? { backgroundColor: label.color + "33", color: label.color, borderColor: label.color + "66" } : {}}
+                      >
+                        {label.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
             <DialogFooter className="pt-2">
-              <Button variant="outline" type="button" onClick={onClose}>Cancel</Button>
-              <Button type="submit" disabled={createTask.isPending} data-testid="button-create-task-submit">
+              <Button variant="outline" type="button" onClick={() => { form.reset(); onClose(); }}>Cancel</Button>
+              <Button type="submit" disabled={createTask.isPending}>
                 {createTask.isPending ? "Creating..." : "Create Task"}
               </Button>
             </DialogFooter>

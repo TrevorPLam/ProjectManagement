@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   useGetTask,
@@ -17,36 +17,25 @@ import {
   useListLabels,
   getListLabelsQueryKey,
 } from "@workspace/api-client-react";
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { Badge } from "@/components/ui/badge";
+import { Sheet, SheetContent, SheetHeader } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Separator } from "@/components/ui/separator";
-import { Calendar, MessageSquare, Tag, Trash2, User, AlertCircle, Clock } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  MessageSquare, Tag, Trash2, User, AlertCircle, Clock, Copy, Check,
+  Calendar, Pencil, X,
+} from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { format } from "date-fns";
-
-const STATUS_COLORS: Record<string, string> = {
-  todo: "bg-slate-500/20 text-slate-300",
-  in_progress: "bg-blue-500/20 text-blue-300",
-  in_review: "bg-amber-500/20 text-amber-300",
-  done: "bg-emerald-500/20 text-emerald-300",
-};
-
-const PRIORITY_COLORS: Record<string, string> = {
-  low: "bg-slate-500/20 text-slate-400",
-  medium: "bg-sky-500/20 text-sky-300",
-  high: "bg-orange-500/20 text-orange-300",
-  urgent: "bg-red-500/20 text-red-300",
-};
 
 function getInitials(name: string) {
   return name.split(" ").map((n) => n[0]).join("").toUpperCase().slice(0, 2);
 }
-
 function getAvatarColor(name: string) {
   const colors = ["#6366f1","#8b5cf6","#06b6d4","#10b981","#f59e0b","#ef4444","#ec4899"];
   let hash = 0;
@@ -64,6 +53,15 @@ export function TaskDetailDrawer({ taskId, onClose, projectId }: Props) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [commentText, setCommentText] = useState("");
+  const [copied, setCopied] = useState(false);
+
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleValue, setTitleValue] = useState("");
+  const [editingDesc, setEditingDesc] = useState(false);
+  const [descValue, setDescValue] = useState("");
+  const [editingDue, setEditingDue] = useState(false);
+  const [dueValue, setDueValue] = useState("");
+  const titleInputRef = useRef<HTMLInputElement>(null);
 
   const { data: task, isLoading } = useGetTask(taskId!, {
     query: { enabled: !!taskId, queryKey: getGetTaskQueryKey(taskId!) },
@@ -74,17 +72,29 @@ export function TaskDetailDrawer({ taskId, onClose, projectId }: Props) {
   const { data: members } = useListMembers({ query: { queryKey: getListMembersQueryKey() } });
   const { data: labels } = useListLabels({ query: { queryKey: getListLabelsQueryKey() } });
 
-  const updateTask = useUpdateTask({
-    mutation: {
-      onSuccess: () => {
-        queryClient.invalidateQueries({ queryKey: getGetTaskQueryKey(taskId!) });
-        queryClient.invalidateQueries({ queryKey: getListTasksQueryKey() });
-        queryClient.invalidateQueries({ queryKey: getGetDashboardSummaryQueryKey() });
-        if (projectId) queryClient.invalidateQueries({ queryKey: getGetProjectQueryKey(projectId) });
-      },
-    },
-  });
+  useEffect(() => {
+    if (task) {
+      setTitleValue(task.title);
+      setDescValue(task.description ?? "");
+      setDueValue(task.dueDate ?? "");
+      setEditingTitle(false);
+      setEditingDesc(false);
+      setEditingDue(false);
+    }
+  }, [task?.id]);
 
+  useEffect(() => {
+    if (editingTitle && titleInputRef.current) titleInputRef.current.focus();
+  }, [editingTitle]);
+
+  const invalidate = () => {
+    queryClient.invalidateQueries({ queryKey: getGetTaskQueryKey(taskId!) });
+    queryClient.invalidateQueries({ queryKey: getListTasksQueryKey() });
+    queryClient.invalidateQueries({ queryKey: getGetDashboardSummaryQueryKey() });
+    if (projectId) queryClient.invalidateQueries({ queryKey: getGetProjectQueryKey(projectId) });
+  };
+
+  const updateTask = useUpdateTask({ mutation: { onSuccess: invalidate } });
   const deleteTask = useDeleteTask({
     mutation: {
       onSuccess: () => {
@@ -96,7 +106,6 @@ export function TaskDetailDrawer({ taskId, onClose, projectId }: Props) {
       },
     },
   });
-
   const createComment = useCreateComment({
     mutation: {
       onSuccess: () => {
@@ -106,33 +115,43 @@ export function TaskDetailDrawer({ taskId, onClose, projectId }: Props) {
       },
     },
   });
-
   const deleteComment = useDeleteComment({
     mutation: {
-      onSuccess: () => {
-        queryClient.invalidateQueries({ queryKey: getListTaskCommentsQueryKey(taskId!) });
-      },
+      onSuccess: () => queryClient.invalidateQueries({ queryKey: getListTaskCommentsQueryKey(taskId!) }),
     },
   });
 
-  const handleStatusChange = (status: string) => {
+  const patch = (data: Record<string, unknown>) => {
     if (!taskId) return;
-    updateTask.mutate({ id: taskId, data: { status: status as any } });
+    updateTask.mutate({ id: taskId, data: data as any });
   };
 
-  const handlePriorityChange = (priority: string) => {
-    if (!taskId) return;
-    updateTask.mutate({ id: taskId, data: { priority: priority as any } });
+  const commitTitle = () => {
+    if (titleValue.trim() && titleValue !== task?.title) patch({ title: titleValue.trim() });
+    setEditingTitle(false);
+  };
+  const commitDesc = () => {
+    if (descValue !== (task?.description ?? "")) patch({ description: descValue });
+    setEditingDesc(false);
+  };
+  const commitDue = (val: string) => {
+    const newVal = val || null;
+    if (newVal !== (task?.dueDate ?? null)) patch({ dueDate: newVal });
+    setEditingDue(false);
+    setDueValue(val);
   };
 
-  const handleAssigneeChange = (val: string) => {
-    if (!taskId) return;
-    updateTask.mutate({ id: taskId, data: { assigneeId: val === "unassigned" ? null : Number(val) } });
+  const toggleLabel = (labelId: number) => {
+    if (!task) return;
+    const current = task.labelIds ?? [];
+    const next = current.includes(labelId) ? current.filter((id) => id !== labelId) : [...current, labelId];
+    patch({ labelIds: next });
   };
 
-  const handleAddComment = () => {
-    if (!taskId || !commentText.trim()) return;
-    createComment.mutate({ id: taskId, data: { content: commentText.trim() } });
+  const copyId = () => {
+    navigator.clipboard.writeText(`TASK-${taskId}`);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
   };
 
   const isOverdue = task?.dueDate && task.dueDate < new Date().toISOString().split("T")[0] && task.status !== "done";
@@ -148,34 +167,63 @@ export function TaskDetailDrawer({ taskId, onClose, projectId }: Props) {
           </div>
         ) : (
           <>
-            <SheetHeader className="pr-4">
-              <div className="flex items-start justify-between gap-2">
-                <SheetTitle className="text-xl leading-snug text-foreground">{task.title}</SheetTitle>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="shrink-0 text-muted-foreground hover:text-destructive"
-                  onClick={() => deleteTask.mutate({ id: task.id })}
-                  data-testid="button-delete-task"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </Button>
+            {/* Header: title + actions */}
+            <div className="flex items-start gap-2 pr-8 pt-1">
+              <div className="flex-1 min-w-0">
+                {editingTitle ? (
+                  <Input
+                    ref={titleInputRef}
+                    value={titleValue}
+                    onChange={(e) => setTitleValue(e.target.value)}
+                    onBlur={commitTitle}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") commitTitle();
+                      if (e.key === "Escape") { setTitleValue(task.title); setEditingTitle(false); }
+                    }}
+                    className="text-lg font-semibold h-auto py-1 border-primary"
+                  />
+                ) : (
+                  <h2
+                    className="text-lg font-semibold leading-snug cursor-text hover:text-primary transition-colors group flex items-center gap-1.5"
+                    onClick={() => setEditingTitle(true)}
+                    title="Click to edit"
+                  >
+                    {task.title}
+                    <Pencil className="w-3 h-3 opacity-0 group-hover:opacity-40 shrink-0" />
+                  </h2>
+                )}
+                {task.projectName && (
+                  <div className="flex items-center gap-2 mt-1">
+                    <div className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: task.projectColor ?? "#6366f1" }} />
+                    <span className="text-xs text-muted-foreground">{task.projectName}</span>
+                    <span className="text-xs text-muted-foreground">·</span>
+                    <button
+                      className="text-xs text-muted-foreground hover:text-foreground flex items-center gap-1 transition-colors"
+                      onClick={copyId}
+                    >
+                      {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                      TASK-{taskId}
+                    </button>
+                  </div>
+                )}
               </div>
-              {task.projectName && (
-                <div className="flex items-center gap-2 mt-1">
-                  <div className="w-2 h-2 rounded-full" style={{ backgroundColor: task.projectColor ?? "#6366f1" }} />
-                  <span className="text-sm text-muted-foreground">{task.projectName}</span>
-                </div>
-              )}
-            </SheetHeader>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="shrink-0 text-muted-foreground hover:text-destructive mt-0.5"
+                onClick={() => deleteTask.mutate({ id: task.id })}
+              >
+                <Trash2 className="w-4 h-4" />
+              </Button>
+            </div>
 
-            <div className="mt-6 space-y-5">
+            <div className="mt-5 space-y-4">
               {/* Status & Priority */}
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5">
                   <label className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Status</label>
-                  <Select value={task.status} onValueChange={handleStatusChange}>
-                    <SelectTrigger className="h-8 text-sm" data-testid="select-status">
+                  <Select value={task.status} onValueChange={(v) => patch({ status: v })}>
+                    <SelectTrigger className="h-8 text-sm">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -188,8 +236,8 @@ export function TaskDetailDrawer({ taskId, onClose, projectId }: Props) {
                 </div>
                 <div className="space-y-1.5">
                   <label className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Priority</label>
-                  <Select value={task.priority} onValueChange={handlePriorityChange}>
-                    <SelectTrigger className="h-8 text-sm" data-testid="select-priority">
+                  <Select value={task.priority} onValueChange={(v) => patch({ priority: v })}>
+                    <SelectTrigger className="h-8 text-sm">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -209,9 +257,9 @@ export function TaskDetailDrawer({ taskId, onClose, projectId }: Props) {
                 </label>
                 <Select
                   value={task.assigneeId?.toString() ?? "unassigned"}
-                  onValueChange={handleAssigneeChange}
+                  onValueChange={(v) => patch({ assigneeId: v === "unassigned" ? null : Number(v) })}
                 >
-                  <SelectTrigger className="h-8 text-sm" data-testid="select-assignee">
+                  <SelectTrigger className="h-8 text-sm">
                     <SelectValue placeholder="Unassigned" />
                   </SelectTrigger>
                   <SelectContent>
@@ -223,51 +271,92 @@ export function TaskDetailDrawer({ taskId, onClose, projectId }: Props) {
                 </Select>
               </div>
 
-              {/* Due Date */}
-              {task.dueDate && (
-                <div className="space-y-1.5">
-                  <label className="text-xs text-muted-foreground font-medium uppercase tracking-wide flex items-center gap-1.5">
-                    <Calendar className="w-3 h-3" /> Due Date
-                  </label>
-                  <div className={`flex items-center gap-2 text-sm ${isOverdue ? "text-destructive" : "text-foreground"}`}>
-                    {isOverdue && <AlertCircle className="w-3.5 h-3.5" />}
-                    {format(new Date(task.dueDate), "MMM d, yyyy")}
-                    {isOverdue && <Badge variant="destructive" className="text-xs py-0">Overdue</Badge>}
+              {/* Due Date — editable */}
+              <div className="space-y-1.5">
+                <label className="text-xs text-muted-foreground font-medium uppercase tracking-wide flex items-center gap-1.5">
+                  <Calendar className="w-3 h-3" /> Due Date
+                </label>
+                {editingDue ? (
+                  <div className="flex items-center gap-2">
+                    <Input
+                      type="date"
+                      value={dueValue}
+                      onChange={(e) => setDueValue(e.target.value)}
+                      onBlur={() => commitDue(dueValue)}
+                      autoFocus
+                      className="h-8 text-sm"
+                    />
+                    <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0" onClick={() => commitDue("")} title="Clear">
+                      <X className="w-3.5 h-3.5" />
+                    </Button>
                   </div>
-                </div>
-              )}
+                ) : (
+                  <button
+                    className={`flex items-center gap-1.5 text-sm rounded px-2 py-1 hover:bg-muted/40 transition-colors w-full text-left ${isOverdue ? "text-destructive" : dueValue ? "text-foreground" : "text-muted-foreground"}`}
+                    onClick={() => setEditingDue(true)}
+                  >
+                    {isOverdue && <AlertCircle className="w-3.5 h-3.5 shrink-0" />}
+                    {dueValue ? format(new Date(dueValue), "MMM d, yyyy") : "No due date"}
+                    <Pencil className="w-3 h-3 ml-auto opacity-30" />
+                  </button>
+                )}
+              </div>
 
               {/* Labels */}
-              {task.labelIds && task.labelIds.length > 0 && labels && (
+              {labels && labels.length > 0 && (
                 <div className="space-y-1.5">
                   <label className="text-xs text-muted-foreground font-medium uppercase tracking-wide flex items-center gap-1.5">
                     <Tag className="w-3 h-3" /> Labels
                   </label>
                   <div className="flex flex-wrap gap-1.5">
-                    {task.labelIds.map((labelId) => {
-                      const label = labels.find((l) => l.id === labelId);
-                      if (!label) return null;
+                    {labels.map((label) => {
+                      const active = (task.labelIds ?? []).includes(label.id);
                       return (
-                        <span
-                          key={labelId}
-                          className="px-2 py-0.5 rounded-full text-xs font-medium"
-                          style={{ backgroundColor: label.color + "33", color: label.color }}
+                        <button
+                          key={label.id}
+                          onClick={() => toggleLabel(label.id)}
+                          className={`px-2 py-0.5 rounded-full text-xs font-medium border transition-all ${
+                            active ? "border-transparent" : "border-border opacity-40 hover:opacity-70"
+                          }`}
+                          style={active ? { backgroundColor: label.color + "33", color: label.color, borderColor: label.color + "66" } : {}}
+                          title={active ? "Remove label" : "Add label"}
                         >
                           {label.name}
-                        </span>
+                        </button>
                       );
                     })}
                   </div>
                 </div>
               )}
 
-              {/* Description */}
-              {task.description && (
-                <div className="space-y-1.5">
-                  <label className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Description</label>
-                  <p className="text-sm text-muted-foreground leading-relaxed whitespace-pre-wrap">{task.description}</p>
-                </div>
-              )}
+              {/* Description — editable */}
+              <div className="space-y-1.5">
+                <label className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Description</label>
+                {editingDesc ? (
+                  <div className="space-y-2">
+                    <Textarea
+                      value={descValue}
+                      onChange={(e) => setDescValue(e.target.value)}
+                      autoFocus
+                      className="resize-none text-sm min-h-[80px]"
+                      placeholder="Add a description..."
+                      onKeyDown={(e) => { if (e.key === "Escape") { setDescValue(task.description ?? ""); setEditingDesc(false); } }}
+                    />
+                    <div className="flex gap-2">
+                      <Button size="sm" onClick={commitDesc} className="h-7 text-xs">Save</Button>
+                      <Button size="sm" variant="ghost" onClick={() => { setDescValue(task.description ?? ""); setEditingDesc(false); }} className="h-7 text-xs">Cancel</Button>
+                    </div>
+                  </div>
+                ) : (
+                  <div
+                    className="text-sm text-muted-foreground rounded px-2 py-1.5 hover:bg-muted/40 cursor-text transition-colors min-h-[36px] group flex items-start gap-2"
+                    onClick={() => setEditingDesc(true)}
+                  >
+                    <span className="flex-1 whitespace-pre-wrap">{task.description || "Add a description..."}</span>
+                    <Pencil className="w-3 h-3 mt-0.5 opacity-0 group-hover:opacity-30 shrink-0" />
+                  </div>
+                )}
+              </div>
 
               <Separator />
 
@@ -277,13 +366,12 @@ export function TaskDetailDrawer({ taskId, onClose, projectId }: Props) {
                   <MessageSquare className="w-4 h-4" />
                   Comments ({comments?.length ?? 0})
                 </div>
-
                 {commentsLoading ? (
                   <Skeleton className="h-16 w-full" />
                 ) : (
                   <div className="space-y-3">
                     {comments?.map((comment) => (
-                      <div key={comment.id} className="flex gap-3 group" data-testid={`comment-${comment.id}`}>
+                      <div key={comment.id} className="flex gap-3 group">
                         <Avatar className="h-7 w-7 shrink-0 mt-0.5">
                           <AvatarFallback
                             className="text-xs text-white"
@@ -293,7 +381,7 @@ export function TaskDetailDrawer({ taskId, onClose, projectId }: Props) {
                           </AvatarFallback>
                         </Avatar>
                         <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-2 mb-1">
+                          <div className="flex items-center gap-2 mb-0.5">
                             <span className="text-xs font-medium">{comment.authorName ?? "Anonymous"}</span>
                             <span className="text-xs text-muted-foreground">
                               {format(new Date(comment.createdAt), "MMM d, h:mm a")}
@@ -306,7 +394,6 @@ export function TaskDetailDrawer({ taskId, onClose, projectId }: Props) {
                           size="icon"
                           className="h-6 w-6 opacity-0 group-hover:opacity-100 shrink-0 text-muted-foreground hover:text-destructive"
                           onClick={() => deleteComment.mutate({ id: comment.id })}
-                          data-testid={`button-delete-comment-${comment.id}`}
                         >
                           <Trash2 className="w-3 h-3" />
                         </Button>
@@ -314,34 +401,37 @@ export function TaskDetailDrawer({ taskId, onClose, projectId }: Props) {
                     ))}
                   </div>
                 )}
-
                 <div className="space-y-2 pt-1">
                   <Textarea
-                    placeholder="Add a comment..."
+                    placeholder="Add a comment... (Ctrl+Enter to post)"
                     value={commentText}
                     onChange={(e) => setCommentText(e.target.value)}
-                    className="resize-none text-sm min-h-[72px]"
-                    data-testid="input-comment"
+                    className="resize-none text-sm min-h-[64px]"
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) handleAddComment();
+                      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                        if (commentText.trim()) createComment.mutate({ id: taskId!, data: { content: commentText.trim() } });
+                      }
                     }}
                   />
                   <Button
                     size="sm"
-                    onClick={handleAddComment}
+                    onClick={() => {
+                      if (commentText.trim()) createComment.mutate({ id: taskId!, data: { content: commentText.trim() } });
+                    }}
                     disabled={!commentText.trim() || createComment.isPending}
-                    data-testid="button-add-comment"
                   >
-                    {createComment.isPending ? "Posting..." : "Post comment"}
+                    {createComment.isPending ? "Posting..." : "Post"}
                   </Button>
                 </div>
               </div>
 
-              {/* Meta */}
               <div className="pt-2 border-t border-border">
                 <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                   <Clock className="w-3 h-3" />
                   Created {format(new Date(task.createdAt), "MMM d, yyyy")}
+                  {task.updatedAt && task.updatedAt !== task.createdAt && (
+                    <span className="ml-2">· Updated {format(new Date(task.updatedAt), "MMM d")}</span>
+                  )}
                 </div>
               </div>
             </div>
